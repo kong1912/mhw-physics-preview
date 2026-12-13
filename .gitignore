@@ -1,0 +1,39 @@
+# Extracted game motion data (never commit Capcom assets)
+motions.json
+
+# Simulation outputs
+*.mp4
+*_report.txt
+*_trace.json
+*_pen.json
+*.obj
+out/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# MHW game assets & mod archives
+nativePC/
+*.mod3
+*.mrl3
+*.ctc
+*.ccl
+*.tex
+*.dds
+*.evhl
+*.lmt
+*.zip
+*.7z
+*.rar
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
