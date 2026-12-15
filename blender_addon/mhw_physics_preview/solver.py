@@ -121,6 +121,95 @@ def routine_pose(t):
     return root, L
 
 
+# ---- real hunter motions (motions.json dumped from co00_00.lmt by pp_lmt_dump.py), same as pp_sim.py
+SEQ = [(1, 60), (204, 52), (204, 52), (1, 50), (129, 55), (1, 40), (140, 53), (1, 130)]  # idle, run x2, idle, 180 turn, idle, roll, idle
+
+
+def qmat(q):
+    x, y, z, w = q
+    n = math.sqrt(x * x + y * y + z * z + w * w) or 1.0
+    x, y, z, w = x / n, y / n, z / n, w / n
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def _sample(keys, f, quat):
+    t = 0
+    prev = None
+    for i, (d, v) in enumerate(keys):
+        if f <= t or i == len(keys) - 1 or d == 0:
+            if prev is None or f >= t:
+                return np.array(v)
+        nt = t + d
+        if f < nt or i == len(keys) - 1:
+            a = np.array(v)
+            b = np.array(keys[min(i + 1, len(keys) - 1)][1])
+            u = (f - t) / max(1, d)
+            if quat and float(a @ b) < 0:
+                b = -b
+            return a * (1 - u) + b * u
+        prev = v
+        t = nt
+    return np.array(keys[-1][1])
+
+
+class RealMotion:
+    """pp_sim.py v2 motion: a sequence of real hunter clips, root travel accumulated across clips."""
+
+    def __init__(self, path, seq=SEQ):
+        import json
+        mj = json.load(open(path, encoding="utf-8"))
+        self.tr = {}
+        for e, v in mj.items():
+            self.tr[int(e)] = {(t["usage"], t["bone"]): t["keys"] for t in v["tracks"] if t["bone"] < 247}
+        missing = [e for e, _ in seq if e not in self.tr]
+        if missing:
+            raise ValueError(f"motions.json lacks entries {missing} (dump 1,129,140,204 with pp_lmt_dump.py)")
+        self.hipref = _sample(self.tr[seq[0][0]][(1, 0)], 0, False)[:3]
+        self.segs = []
+        accP, accR, f0 = np.zeros(3), np.eye(3), 0
+        for e, n in seq:
+            T = self.tr[e]
+            rt, rr = T.get((4, -1)), T.get((3, -1))
+            p0 = _sample(rt, 0, False)[:3] if rt else np.zeros(3)
+            q0 = qmat(_sample(rr, 0, True)) if rr else np.eye(3)
+            self.segs.append((f0, e, n, accP.copy(), accR.copy(), p0, q0))
+            pe = _sample(rt, n, False)[:3] if rt else np.zeros(3)
+            qe = qmat(_sample(rr, n, True)) if rr else np.eye(3)
+            h0 = _sample(T[(1, 0)], 0, False)[:3] if (1, 0) in T else self.hipref
+            he = _sample(T[(1, 0)], n, False)[:3] if (1, 0) in T else self.hipref
+            dh = np.array([he[0] - h0[0], 0.0, he[2] - h0[2]])
+            accP = accP + accR @ (pe - p0) + accR @ dh
+            accR = accR @ qe @ q0.T
+            f0 += n
+        self.frames = f0
+
+    def __call__(self, t):
+        fr = t * FPS
+        seg = self.segs[0]
+        for sg in self.segs:
+            if fr >= sg[0]:
+                seg = sg
+        f0, e, n, P0, R0, p0, q0 = seg
+        f = min(n, fr - f0)
+        T = self.tr[e]
+        L = {}
+        rt, rr = T.get((4, -1)), T.get((3, -1))
+        p = _sample(rt, f, False)[:3] if rt else np.zeros(3)
+        q = qmat(_sample(rr, f, True)) if rr else np.eye(3)
+        Rroot = R0 @ q @ q0.T
+        Proot = P0 + R0 @ (p - p0)
+        for (u, b), ks in T.items():
+            if u == 0 and b >= 0:
+                L[b] = qmat(_sample(ks, f, True))
+        hip = _sample(T[(1, 0)], f, False)[:3] if (1, 0) in T else self.hipref
+        h0 = _sample(T[(1, 0)], 0, False)[:3] if (1, 0) in T else self.hipref
+        L[0] = Rroot @ L.get(0, np.eye(3))
+        root = Proot + Rroot @ np.array([hip[0] - h0[0], hip[1] - self.hipref[1], hip[2] - h0[2]])
+        return root, L
+
+
 class Piece:
     def __init__(self, arm, chains, caps):
         self.arm = arm
@@ -178,20 +267,36 @@ class Piece:
         self.keyed = set()
 
     # ---- forward kinematics (pp_sim fk)
-    def fk(self, root, L, simW=None):
+    def _fk_own(self, root, L, simW=None, hunter=None):
         RW, PW = {}, {}
         for k in self.order:
+            if simW is not None and k in simW:
+                RW[k], PW[k] = simW[k]
+                continue
+            if hunter is not None and k in hunter[0]:
+                # hunter bone: same motion as the shared hunter skeleton, kept at this piece's own rest spot
+                Rc, Pc, rc = hunter[0][k], hunter[1][k], hunter[2][k]
+                RW[k] = Rc
+                PW[k] = Pc + Rc @ (self.rest[k] - rc)
+                continue
             pr = self.par[k]
             if pr is None or pr not in self.rest:
                 RW[k] = L.get(k, I3)
                 PW[k] = self.rest[k] + root
                 continue
-            if simW is not None and k in simW:
-                RW[k], PW[k] = simW[k]
-                continue
             RW[k] = RW[pr] @ L.get(k, I3)
             PW[k] = PW[pr] + RW[pr] @ self.off[k]
         return RW, PW
+
+    def fk(self, root, L, simW=None):
+        H = getattr(self, "H", None)
+        if H is None or H is self:
+            return self._fk_own(root, L, simW)
+        RWc, PWc = H._fk_own(root, L)
+        hunter = ({k: RWc[k] for k in H.hunter_ids if k in self.rest},
+                  {k: PWc[k] for k in H.hunter_ids if k in self.rest},
+                  H.rest)
+        return self._fk_own(root, L, simW, hunter)
 
     def read_scene_pose(self):
         """Evaluated pose of every MhBone (chain bones' own keys ignored: rest relative to parent)."""
@@ -294,6 +399,21 @@ class Piece:
                     fc.update()
 
 
+HUNTER_MAX = 247          # MhBone_000..246 = the hunter skeleton that the game animates
+
+
+def share_skeleton(pieces):
+    """Every armour piece carries its own copy of the hunter bones, sometimes at slightly different rest
+    spots, and a helm or arm piece misses the spine and pelvis above it. Drive all hunter bones from one
+    shared skeleton (the piece holding the most of them) so the head and arms follow the body exactly."""
+    if not pieces:
+        return
+    H = max(pieces, key=lambda q: sum(1 for k in q.rest if k < HUNTER_MAX))
+    H.hunter_ids = {k for k in H.rest if k < HUNTER_MAX}
+    for p in pieces:
+        p.H = H
+
+
 def _bid(name):
     if name and name.startswith("MhBone_"):
         try:
@@ -303,13 +423,14 @@ def _bid(name):
     return None
 
 
-def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=None):
+def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=None, pose_fn=None, follow_fix=True):
+    pose_fn = pose_fn or routine_pose
     KD, KG, KF, KP = knobs["KD"], knobs["KG"], knobs["KF"], knobs["KP"]
     out = {p.arm.name: [] for p in pieces}
 
     def pose_at(f, t):
         if routine:
-            root, L = routine_pose(t)
+            root, L = pose_fn(t)
             return {p.arm.name: p.fk(root, L) for p in pieces}, L
         sp = scene_pose(f)
         return sp, None
@@ -329,7 +450,7 @@ def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=Non
         poses_f, Lf = pose_at(f, t)
         for s in range(SUB):
             if routine:
-                root, L = routine_pose(t + s / (FPS * SUB))
+                root, L = pose_fn(t + s / (FPS * SUB))
             for p in pieces:
                 RW, PW = p.fk(root, L) if routine else poses_f[p.arm.name]
                 if p.caps:
@@ -355,9 +476,12 @@ def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=Non
                     for j in range(1, len(ids)):
                         v = (pos[j] - prev[j]) * keep
                         carried = Rn @ Rp.T @ (pos[j] - Pp) + Pn
-                        new = pos[j] + v + g_vec * DT * DT + fol * (carried - pos[j])
+                        sh = fol * (carried - pos[j])
+                        new = pos[j] + v + g_vec * DT * DT + sh
                         new = new + pul * (tgt[j] - new)
-                        prev[j] = pos[j].copy()
+                        # follow carries the joint with the body; pp_sim.py also stored that carry as speed,
+                        # which pushes chains forward in runs. follow_fix keeps the carry out of the speed.
+                        prev[j] = pos[j] + sh if follow_fix else pos[j].copy()
                         pos[j] = new
                     for _it in range(2):
                         prR = Rn
@@ -405,7 +529,7 @@ def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=Non
 
         # frame output
         for p in pieces:
-            RW, PW = p.fk(*routine_pose(t)) if routine else poses_f[p.arm.name]
+            RW, PW = p.fk(*pose_fn(t)) if routine else poses_f[p.arm.name]
             simW = {}
             for c in p.chains:
                 simW.update(p.chain_world(c, RW, PW))
@@ -415,7 +539,7 @@ def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=Non
                 b_v = c["pos"][-1] - c["pos"][0]
                 ang = math.degrees(math.acos(max(-1.0, min(1.0, float(a_v @ b_v) / (norm(a_v) * norm(b_v) + 1e-9)))))
                 c["swing"] = max(c["swing"], ang)
-            RW2, PW2 = p.fk(*routine_pose(t), simW=simW) if routine else (dict(RW, **{k: v[0] for k, v in simW.items()}),
+            RW2, PW2 = p.fk(*pose_fn(t), simW=simW) if routine else (dict(RW, **{k: v[0] for k, v in simW.items()}),
                                                                            dict(PW, **{k: v[1] for k, v in simW.items()}))
             keyed = set(simW)
             if routine:
@@ -425,14 +549,18 @@ def simulate(pieces, nframes, knobs, scene_pose=None, routine=True, progress=Non
     return out
 
 
-def report_text(pieces):
+def report_text(pieces, top=16):
+    """Short lines (the sidebar is narrow): piece, chain number, peak swing, collider pushes."""
     rows = []
     for p in pieces:
+        piece = p.arm.name.split(" ")[0]
+        piece = piece[2:] if piece[:2] in ("f_", "m_") else piece
+        piece = "".join(ch for ch in piece.split("_")[0] if ch.isalpha()) or piece
         for c in p.chains:
-            short = c["name"].split(" - ")[0]
-            rows.append((p.arm.name.split(" ")[0], short, c["swing"], c["hits"], c["d"], c["p"]))
+            num = c["name"].split(" - ")[0].replace("CTC_CHAIN_", "ch")
+            rows.append((piece[:5], num, c["swing"], c["hits"]))
     rows.sort(key=lambda r: -r[2])
-    out = [f"{len(rows)} chains | max swing / collider pushes"]
-    for piece, ch, sw, hits, d, pp in rows[:30]:
-        out.append(f"{piece[:6]} {ch}: {sw:5.1f} deg  hits {hits}  damp {d:.2f} spring {pp:.2f}")
+    out = [f"{len(rows)} chains, most swing first"]
+    for piece, ch, sw, hits in rows[:top]:
+        out.append(f"{piece} {ch}: {sw:.0f} deg, {hits} pushes")
     return "\n".join(out)

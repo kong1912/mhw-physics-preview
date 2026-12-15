@@ -17,7 +17,7 @@ NOTE: this is NOT Capcom's solver. It is a quick visual check; always confirm in
 bl_info = {
     "name": "MHW Physics Preview",
     "author": "kong1912 (mhw-physics-preview), Blender port",
-    "version": (1, 1, 0),
+    "version": (1, 2, 0),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar (N) > MHW Physics",
     "description": "Preview MHW .ctc/.ccl chain physics live in Blender (bake + play)",
@@ -25,6 +25,7 @@ bl_info = {
 }
 
 import math
+import os
 import re
 
 import bpy
@@ -37,15 +38,25 @@ BONE_RE = re.compile(r"MhBone_(\d+)$")
 
 
 # ------------------------------------------------------------------ properties
+# Blender 4.5+ marks "//relative" paths red unless the property says it supports them
+_PATH_OPTS = {"options": {"PATH_SUPPORTS_BLEND_RELATIVE"}} if bpy.app.version >= (4, 5, 0) else {}
 class MHWPP_Settings(bpy.types.PropertyGroup):
     motion: bpy.props.EnumProperty(
         name="Body motion",
         items=[
-            ("ROUTINE", "Hunter routine", "Built-in: idle, sprint, hard stop, 180 turn, evade roll, settle"),
+            ("REAL", "Real hunter motions", "Game clips from motions.json (dumped from your own co00_00.lmt with "
+             "pp_lmt_dump.py): idle, run, 180 turn, evade roll, idle - same sequence as pp_sim.py"),
+            ("ROUTINE", "Made-up routine", "Built-in stand-in (no game files): sprint, hard stop, 180 turn, roll, settle"),
             ("SCENE", "Scene animation", "Use the animation the armatures already play"),
         ],
-        default="ROUTINE",
+        default="REAL",
     )
+    motions_path: bpy.props.StringProperty(name="motions.json", subtype="FILE_PATH", default="", **_PATH_OPTS,
+                                           description="motions.json made by pp_lmt_dump.py from your own unpacked "
+                                                       "hm/common/mot/co00_00/co00_00.lmt (entries 1,129,140,204)")
+    follow_fix: bpy.props.BoolProperty(name="Follow fix", default=True,
+                                       description="Keep TransForce follow out of the joint speed. Off = old pp_sim.py "
+                                                   "behaviour, which pushes chains forward in runs")
     frames: bpy.props.IntProperty(name="Frames", default=492, min=30, max=5000,
                                   description="Frames to simulate at 60 fps (492 = the routine)")
     damp_scale: bpy.props.FloatProperty(name="Damping scale", default=0.25, min=0.0, max=2.0)
@@ -154,12 +165,23 @@ def bake(context):
         return "No MHW armatures (MhBone_###) in the scene."
     if not any(chains_by_arm.values()):
         return "No CTC chains found. Import the .ctc with MHW Model Editor first."
-    clear_preview(scene) if st.motion == "ROUTINE" else None
+    pose_fn = None
+    if st.motion == "REAL":
+        path = bpy.path.abspath(st.motions_path)
+        if not path or not os.path.isfile(path):
+            return "Set motions.json (dump it from your own co00_00.lmt with pp_lmt_dump.py)."
+        try:
+            pose_fn = solver.RealMotion(path)
+        except Exception as e:  # noqa: BLE001
+            return f"motions.json could not be read: {e}"
+        st.frames = pose_fn.frames
+    clear_preview(scene) if st.motion != "SCENE" else None
 
     pieces = []
     for arm in arms:
         pieces.append(solver.Piece(arm, chains_by_arm.get(arm.name, []),
                                    read_colliders(scene, arm) if st.use_ccl else []))
+    solver.share_skeleton(pieces)
     knobs = dict(KD=st.damp_scale, KG=st.grav_scale, KF=st.follow_scale, KP=st.pull_scale)
 
     scene_pose = None
@@ -172,12 +194,12 @@ def bake(context):
     wm.progress_begin(0, 100)
     try:
         result = solver.simulate(pieces, st.frames, knobs, scene_pose=scene_pose,
-                                 routine=(st.motion == "ROUTINE"),
+                                 routine=(st.motion != "SCENE"), pose_fn=pose_fn, follow_fix=st.follow_fix,
                                  progress=lambda f, n: wm.progress_update(int(100 * f / max(1, n))))
     finally:
         wm.progress_end()
     for p in pieces:
-        p.write_action(result[p.arm.name], scene.frame_start, ACTION_TAG, keep_motion=(st.motion == "ROUTINE"))
+        p.write_action(result[p.arm.name], scene.frame_start, ACTION_TAG, keep_motion=(st.motion != "SCENE"))
     scene.frame_end = scene.frame_start + st.frames
     scene.render.fps = 60
     scene.frame_set(scene.frame_start)
@@ -239,6 +261,8 @@ class MHWPP_PT_main(bpy.types.Panel):
         lay.label(text=f"CTC chains found: {n_ch}", icon="LINKED")
         col = lay.column(align=True)
         col.prop(st, "motion")
+        if st.motion == "REAL":
+            col.prop(st, "motions_path", text="")
         col.prop(st, "frames")
         col.prop(st, "use_ccl")
         box = lay.box()
@@ -247,6 +271,7 @@ class MHWPP_PT_main(bpy.types.Panel):
         box.prop(st, "grav_scale")
         box.prop(st, "follow_scale")
         box.prop(st, "pull_scale")
+        box.prop(st, "follow_fix")
         row = lay.row(align=True)
         row.scale_y = 1.4
         row.operator("mhw_physics_preview.bake", icon="PHYSICS")

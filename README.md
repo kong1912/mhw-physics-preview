@@ -4,7 +4,7 @@ An offline **Monster Hunter: World / Iceborne** `.ctc` / `.ccl` cloth & hair cha
 
 Simulate any character or armor mod `.zip` outside the game to render a front/side preview video (`<tag>.mp4`) and a per-chain quantitative report (`<tag>_report.txt`) before launching MHW.
 
-**New: Blender add-on.** The same solver now also runs inside Blender on the real mesh: import your pieces with MHW Model Editor, open the **MHW Physics** tab, press **Bake Preview** and play it in the viewport. See [`blender_addon/README.md`](blender_addon/README.md).
+**New: Blender add-on.** The same solver now also runs inside Blender on the real mesh: import your pieces with MHW Model Editor, open the **MHW Physics** tab, press **Bake Preview** and play it in the viewport. It uses the same real hunter motions (`motions.json`) as `pp_sim.py`. See [`blender_addon/README.md`](blender_addon/README.md).
 
 > **Companion AI Skills Repository:** Looking for full MHW character/armor modding workflows, verified `.ctc`/`.ccl` tuning recipes, Blender add-on operator guides, and binary format references? See **[MHW-model-modding-skills](https://github.com/kong1912/MHW-model-modding-skills)**.
 
