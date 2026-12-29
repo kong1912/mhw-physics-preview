@@ -4,7 +4,8 @@
 Vertex layout:
   pos (12B), normal (4B), tangent (4B), uv (4B * n_uvs),
   weights (4-weight: uint32 3x10-bit / 1023 + implicit 4th;
-           8-weight: +4 bytes / 255 + implicit 8th),
+           8-weight: +4 single bytes, also read / 1023 + implicit 8th;
+           byte max 255 -> 0.2493),
   bone ids (n bytes), optional vertex color (4B).
 """
 
@@ -13,6 +14,8 @@ from __future__ import annotations
 import argparse
 import pathlib
 import struct
+
+__version__ = "1.1.0"
 
 BLOCKS: dict[int, tuple[int, int, int]] = {
     0xF637401C: (1, 4, 0),
@@ -89,7 +92,7 @@ class Mod3:
                 by = list(d[a + wo + 4 : a + wo + 8])
                 slots = (
                     [(ids[k], ints[k], 1023) for k in range(3)]
-                    + [(ids[3 + k], by[k], 255) for k in range(4)]
+                    + [(ids[3 + k], by[k], 1023) for k in range(4)]
                     + [(ids[7], None, 1)]
                 )
             yield a, wo, nw, slots, t >> 30
@@ -121,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Inspect mesh and weight-block metadata of an MHW .mod3 file.",
     )
     parser.add_argument("mod3", type=pathlib.Path, help="Path to a .mod3 file.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
     m = Mod3(args.mod3.read_bytes())
     print(f"{args.mod3.name}: {m.boneCount} bones, {m.meshCount} meshes")

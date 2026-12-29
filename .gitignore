@@ -4,10 +4,15 @@ motions.json
 # Simulation outputs
 *.mp4
 *_report.txt
+*_report.json
+*_contact.png
+*_restcheck.json
+*_diff.json
 *_trace.json
 *_pen.json
 *.obj
 out/
+dist/
 
 # Python
 __pycache__/
@@ -16,6 +21,7 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+.pytest_cache/
 
 # MHW game assets & mod archives
 nativePC/
