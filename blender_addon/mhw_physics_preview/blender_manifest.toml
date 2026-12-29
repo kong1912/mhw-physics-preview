@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "mhw_physics_preview"
+version = "2.0.0"
+name = "MHW Physics Preview"
+tagline = "Preview MHW .ctc/.ccl chain physics in Blender"
+maintainer = "kong1912"
+type = "add-on"
+blender_version_min = "4.4.0"
+license = ["SPDX:MIT"]
+tags = ["Physics", "Animation"]
+
+[permissions]
+files = "Read motions.json and write report files you choose"
